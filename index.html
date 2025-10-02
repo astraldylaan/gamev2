@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Explora — Dark Pixel Voyage (Demo)</title>
+<style>
+  html,body{height:100%;margin:0;background:#05060a;color:#dfeaf0;font-family:Inter, system-ui, sans-serif}
+  canvas{display:block;image-rendering:pixelated}
+  .ui{position:fixed;left:12px;top:12px;background:rgba(0,0,0,0.35);backdrop-filter:blur(4px);padding:10px;border-radius:8px;color:#dff7ff;font-size:13px}
+  a{color:#9fe7ff}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div class="ui">
+  <div style="font-weight:700">Dark Pixel Voyage — Demo</div>
+  <div style="opacity:0.9;margin-top:6px">Explora en pseudo-3D pixel art — WASD mueve (W adelante / S atrás / A izquierda / D derecha).</div>
+  <div style="margin-top:6px;font-size:12px;opacity:0.85">Guarda este archivo como <code>index.html</code> y publícalo en GitHub Pages (rama <code>gh-pages</code> o carpeta raíz).</div>
+</div>
+
+<script>
+/*
+  Pseudo-3D pixel-exploration demo:
+  - Low-res buffer scaled up (pixelated look)
+  - Camera moves "hacia adelante" (W) adentrándose en la escena
+  - Multiple depth layers (parallax + scale) giving depth like stepping into an image
+  - Dark fantasy mood: castle, lighthouse silhouette, fog, torches
+*/
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Low-res buffer for pixel look
+const REZ_W = 240; // horizontal resolution of pixel buffer
+const ASPECT = 16/9;
+const REZ_H = Math.round(REZ_W / ASPECT);
+const buffer = document.createElement('canvas');
+buffer.width = REZ_W; buffer.height = REZ_H;
+const bctx = buffer.getContext('2d');
+
+function resize(){
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  canvas.width = vw; canvas.height = vh;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// World/depth
+const MAX_DEPTH = 1200; // how far we can go
+let cameraZ = 0; // 0 = front, increases when moving forward
+let camX = 0, camY = 0;
+
+// Player
+const player = { x:0, y:30, speed: 160 }; // speed in depth units per sec
+
+// Input
+const input = { up:false, down:false, left:false, right:false };
+window.addEventListener('keydown', e => {
+  if (e.key === 'w' || e.key === 'W') input.up = true;
+  if (e.key === 's' || e.key === 'S') input.down = true;
+  if (e.key === 'a' || e.key === 'A') input.left = true;
+  if (e.key === 'd' || e.key === 'D') input.right = true;
+});
+window.addEventListener('keyup', e => {
+  if (e.key === 'w' || e.key === 'W') input.up = false;
+  if (e.key === 's' || e.key === 'S') input.down = false;
+  if (e.key === 'a' || e.key === 'A') input.left = false;
+  if (e.key === 'd' || e.key === 'D') input.right = false;
+});
+
+// Layers: each layer has a depth (z), parallax, draw function
+const layers = [];
+
+// Helper: draw a chunky pixel rectangle (for pseudo-sprites)
+function pxRect(cx, cy, w, h, color){
+  bctx.fillStyle = color; bctx.fillRect(Math.round(cx), Math.round(cy), Math.round(w), Math.round(h));
+}
+
+// Procedural layer: far sky and clouds
+layers.push({
+  z: 1000,
+  parallax: 0.06,
+  draw: (t, scale)=>{
+    // gradient sky
+    const g = bctx.createLinearGradient(0,0,0,REZ_H);
+    g.addColorStop(0,'#051225'); g.addColorStop(1,'#071827');
+    bctx.fillStyle = g; bctx.fillRect(0,0,REZ_W,REZ_H);
+    // wispy clouds
+    bctx.globalAlpha = 0.6;
+    for(let i=0;i<6;i++){
+      const cx = (Math.sin((t*0.0002+i)*1.3)*0.3 + 0.5 + i*0.18)*REZ_W*0.6;
+      const cy = 40 + i*8 + Math.sin(t*0.001+i)*6;
+      bctx.fillStyle = 'rgba(30,45,60,0.18)';
+      bctx.beginPath();
+      bctx.ellipse(cx, cy, 80, 18, 0, 0, Math.PI*2);
+      bctx.fill();
+    }
+    bctx.globalAlpha = 1;
+  }
+});
+
+// Mid mountains / silhouette
+layers.push({
+  z: 700,
+  parallax: 0.12,
+  draw: (t, scale)=>{
+    const base = REZ_H*0.45;
+    bctx.fillStyle = '#081821';
+    bctx.beginPath();
+    bctx.moveTo(0, REZ_H);
+    for (let x=0;x<=REZ_W;x+=6){
+      const p = x/REZ_W;
+      const h = Math.sin(p*8 + t*0.001)*18 + Math.cos(p*12 + t*0.0006)*26 + 40;
+      bctx.lineTo(x, base - h*scale);
+    }
+    bctx.lineTo(REZ_W, REZ_H);
+    bctx.closePath(); bctx.fill();
+  }
+});
+
+// Near hills and castle silhouette
+layers.push({
+  z: 420,
+  parallax: 0.26,
+  draw: (t, scale)=>{
+    const base = REZ_H*0.62;
+    bctx.fillStyle = '#0b1220';
+    bctx.beginPath(); bctx.moveTo(0, REZ_H);
+    for (let x=0;x<=REZ_W;x+=4){
+      const p = x/REZ_W;
+      const h = Math.max(0, Math.sin(p*6 + t*0.0012)*28 + 20);
+      bctx.lineTo(x, base - h*scale);
+    }
+    bctx.lineTo(REZ_W, REZ_H); bctx.closePath(); bctx.fill();
+
+    // castle - a few blocky towers centered
+    const cx = REZ_W*0.6, cy = base - 50*scale;
+    const towerW = 12*scale, towerH = 36*scale;
+    bctx.fillStyle = '#0f1320';
+    pxRect(cx-30*scale, cy-towerH, 20*scale, towerH, '#0f1320');
+    pxRect(cx-6*scale, cy-towerH-8*scale, 22*scale, towerH+8*scale, '#0e1a25');
+    // windows (glow)
+    bctx.fillStyle = 'rgba(255,190,110,0.9)';
+    pxRect(cx-4*scale, cy-18*scale, 3*scale, 4*scale, 'rgba(255,190,110,0.9)');
+  }
+});
+
+// Foreground trees and rocks (interactive feel)
+layers.push({
+  z: 220,
+  parallax: 0.45,
+  draw: (t, scale)=>{
+    const base = REZ_H*0.75;
+    for (let i=0;i<12;i++){
+      const px = (i/12)*REZ_W + (Math.sin(i*1.3 + t*0.0008)*8);
+      const h = 18 + (i%3)*6;
+      // trunk
+      pxRect(px-1, base-h, 3, h, '#09110b');
+      // foliage blobs
+      bctx.fillStyle = '#07221b';
+      bctx.beginPath(); bctx.ellipse(px+2, base-h-6, 8*scale, 6*scale, 0, 0, Math.PI*2); bctx.fill();
+    }
+    // rocks
+    for (let i=0;i<10;i++){
+      const rx = (i/10)*REZ_W + 6;
+      const ry = base + Math.sin(i*0.7 + t*0.001)*4;
+      bctx.fillStyle = '#081a1e'; bctx.beginPath(); bctx.ellipse(rx, ry, 4*scale, 2*scale, 0, 0, Math.PI*2); bctx.fill();
+    }
+  }
+});
+
+// Ground / path slice (closest)
+layers.push({
+  z: 40,
+  parallax: 0.75,
+  draw: (t, scale)=>{
+    const groundY = REZ_H - 12;
+    // textured path
+    for (let x=0;x<REZ_W;x+=6){
+      const shade = 20 + Math.round((Math.sin(x*0.12 + t*0.002))*6);
+      bctx.fillStyle = `rgb(${shade},${shade+6},${shade+10})`;
+      bctx.fillRect(x, groundY-14, 6, 14);
+    }
+    // torches along sides
+    for (let i=0;i<6;i++){
+      const tx = i*(REZ_W/6) + 10;
+      bctx.fillStyle = '#120b07'; bctx.fillRect(tx, groundY-30, 2, 12);
+      // flame
+      const f = 2 + Math.sin(t*0.01 + i)*1.2;
+      bctx.fillStyle = 'rgba(255,150,80,0.9)'; bctx.beginPath(); bctx.ellipse(tx+1, groundY-34, f, f*1.4, 0,0,Math.PI*2); bctx.fill();
+    }
+  }
+});
+
+// Fog overlay (drawn last per frame)
+function drawFog(t){
+  bctx.globalCompositeOperation = 'lighter';
+  for (let i=0;i<3;i++){
+    bctx.fillStyle = `rgba(12,20,30,${0.06 + i*0.03})`;
+    bctx.beginPath();
+    const cx = (Math.sin(t*0.0006 + i)*0.5 + 0.5)*REZ_W;
+    bctx.ellipse(cx, REZ_H*0.45 + i*12, 140, 40, 0, 0, Math.PI*2);
+    bctx.fill();
+  }
+  bctx.globalCompositeOperation = 'source-over';
+}
+
+// Draw player sprite in the middle bottom of screen (tiny blocky character)
+function drawPlayer(){
+  const px = REZ_W/2; const py = REZ_H*0.65;
+  // body
+  pxRect(px-3, py-6, 6, 8, '#6ad0ee');
+  pxRect(px-2, py-10, 4, 4, '#1b6b74');
+}
+
+// Main loop
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.05); last = now;
+  update(dt);
+  render(now);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function update(dt){
+  // Movement: W forward increases cameraZ (you 'go deeper' into scene)
+  let forward = 0, side = 0;
+  if (input.up) forward += 1; if (input.down) forward -= 1;
+  if (input.left) side -= 1; if (input.right) side += 1;
+  // apply
+  cameraZ += forward * player.speed * dt;
+  cameraZ = Math.max(0, Math.min(MAX_DEPTH, cameraZ));
+  camX += side * 160 * dt; // small lateral movement
+  // clamp lateral camera for framing
+  camX = Math.max(-REZ_W*0.3, Math.min(REZ_W*0.3, camX));
+}
+
+function render(t){
+  // clear buffer
+  bctx.clearRect(0,0,REZ_W,REZ_H);
+  // compute normalized depth factor
+  const depthFactor = cameraZ / MAX_DEPTH;
+  // draw layers back -> front
+  for (let i=0;i<layers.length;i++){
+    const L = layers[i];
+    const rel = Math.max(0.001, 1 - (cameraZ / (L.z)) );
+    const scale = Math.max(0.35, rel); // how big this layer appears when you move forward
+    bctx.save();
+    // simulate parallax offset using camX and small vertical shift
+    const px = camX * L.parallax * 0.6;
+    bctx.translate(px, 0);
+    L.draw(t, scale);
+    bctx.restore();
+  }
+  // fog and atmosphere
+  drawFog(t);
+  // player (always drawn last so it feels like you're moving into scene)
+  drawPlayer();
+
+  // upscale buffer to screen keeping pixelated look
+  const sw = canvas.width, sh = canvas.height;
+  // draw buffer centered vertically with slight forward push effect
+  ctx.imageSmoothingEnabled = false;
+  // background fill
+  ctx.fillStyle = '#03060a'; ctx.fillRect(0,0,sw,sh);
+  // compute scale to fit width
+  const scale = Math.min(sw / REZ_W, sh / REZ_H);
+  const displayW = REZ_W * scale; const displayH = REZ_H * scale;
+  const dx = Math.round((sw - displayW)/2);
+  const dy = Math.round((sh - displayH)/2 - depthFactor*40); // camera moves forward slightly shifting view up
+  ctx.drawImage(buffer, 0,0,REZ_W,REZ_H, dx, dy, displayW, displayH);
+
+  // subtle vignette
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.fillRect(0,0,sw,20);
+  ctx.fillRect(0,sh-40,sw,40);
+
+  // debug HUD small
+  ctx.fillStyle = 'rgba(200,230,240,0.9)'; ctx.font = '12px system-ui';
+  ctx.fillText(`Profundidad: ${Math.round(cameraZ)} / ${MAX_DEPTH}`, 12, sh - 12);
+}
+
+</script>
+</body>
+</html>
